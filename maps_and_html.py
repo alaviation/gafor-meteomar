@@ -21,10 +21,10 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 GAFOR_COLORS = {
-    "O": ("#16a34a", "#052e16", "Favorevole"),
-    "D": ("#ca8a04", "#422006", "Difficile"),
-    "M": ("#ea580c", "#431407", "Marginale"),
-    "X": ("#dc2626", "#450a0a", "Critico"),
+    "O": ("#22c55e", "#052e16", "Favorevole"),
+    "D": ("#facc15", "#422006", "Difficile"),
+    "M": ("#fb923c", "#431407", "Marginale"),
+    "X": ("#ef4444", "#450a0a", "Critico"),
     "?": ("#64748b", "#0f172a", "N/D"),
 }
 
@@ -57,205 +57,222 @@ def sea_color(level: Optional[int], severity: int = 0) -> str:
 
 
 # ---------------------------------------------------------------------------
-# SVG – silhouette Italia + zone GAFOR (schematiche da mappa ufficiale AM)
-# viewBox 0 0 420 620  (N↑)
+# Cartine geografiche condivise
 # ---------------------------------------------------------------------------
 
-# Poligoni zone (coordinate schematiche allineate alla cartina Istr. MET 38/87)
-GAFOR_ZONE_POLYS: dict[str, str] = {
-    # 1 Alpi settentrionali
-    "1": "150,35 210,30 255,55 240,95 185,105 145,80",
-    # 2 Alpi NE / Triveneto
-    "2": "255,55 310,70 320,120 275,140 240,95",
-    # 3 Padania est / alto Adriatico
-    "3": "240,95 275,140 290,175 245,185 210,150 185,105",
-    # 4 Medio Adriatico / App. centro-nord
-    "4": "210,150 245,185 260,230 215,245 185,200",
-    # 5 Puglia / basso Adriatico
-    "5": "275,250 350,255 365,310 330,350 285,340 260,290",
-    # 6 Italia centrale adriatico-app.
-    "6": "215,245 260,230 275,250 260,290 220,300 190,270",
-    # 7 Calabria / estremo Sud
-    "7": "285,340 330,350 320,410 275,430 255,390 260,340",
-    # 8 Mar Ionio
-    "8": "220,360 255,390 275,430 250,470 200,455 185,400",
-    # 9 Sicilia
-    "9": "175,480 255,470 280,510 240,555 165,545 150,505",
-    # 10 Tirreno merid. / Sardegna est
-    "10": "95,320 160,310 185,370 170,440 120,450 85,390",
-    # 11 Mar di Sardegna / Sardegna ovest
-    "11": "20,250 95,240 95,320 85,390 40,380 15,310",
-    # 12 Tirreno centrale
-    "12": "145,150 185,145 190,230 185,300 145,310 115,250 120,180",
-    # 13 Alpi occidentali / Piemonte-Liguria
-    "13": "70,70 150,35 145,80 185,105 145,150 115,160 75,130 55,95",
-}
+import map_geometry as geo
 
-# Etichette centro zona
-GAFOR_ZONE_LABELS: dict[str, tuple[float, float]] = {
-    "1": (200, 65),
-    "2": (280, 95),
-    "3": (245, 145),
-    "4": (230, 195),
-    "5": (315, 300),
-    "6": (235, 265),
-    "7": (295, 385),
-    "8": (230, 415),
-    "9": (210, 515),
-    "10": (130, 375),
-    "11": (55, 310),
-    "12": (155, 230),
-    "13": (110, 100),
-}
-
-# Outline Italia grezza (solo sfondo)
-ITALY_LAND = (
-    "M 80,90 L 130,40 L 200,30 L 280,50 L 320,90 L 300,150 L 280,200 "
-    "L 260,250 L 270,300 L 300,340 L 310,400 L 280,440 L 250,430 "
-    "L 230,380 L 200,340 L 180,300 L 170,250 L 160,180 L 130,150 "
-    "L 100,140 L 75,110 Z "
-    "M 55,280 L 100,260 L 110,340 L 95,400 L 60,390 L 45,330 Z "  # Sardegna
-    "M 165,490 L 250,480 L 270,520 L 230,550 L 160,540 Z"  # Sicilia
-)
+_SEVERITY = {"O": 0, "D": 1, "M": 2, "X": 3}
 
 
-def svg_gafor_map(zone_cats: dict[str, str], title: str = "Zone GAFOR") -> str:
-    """zone_cats: '1' -> 'O' | 'D2' | 'M5' | 'X' | ''."""
+def _map_category(primary: str) -> str:
+    """Categoria più severa tra quelle principali della previsione."""
+    p = (primary or "").strip().upper()
+    if re.fullmatch(r"[ODMX]\d*(?:/[ODMX]\d*)?", p):
+        return max(p.split("/"), key=lambda c: _SEVERITY[c[0]])
+    # Vecchio formato AAAA: tre categorie consecutive, una per fascia oraria.
+    if re.fullmatch(r"(?:[ODMX]\d*)+", p):
+        return max(re.findall(r"[ODMX]\d*", p), key=lambda c: _SEVERITY[c[0]])
+    return ""
+
+
+def _entry_category(e: "GaforEntry") -> str:
+    cat = _map_category(e.primary)
+    if cat:
+        return cat
+    # Alcune righe riportano soltanto una condizione locale.
+    if re.match(r"^(LOC|ISOL|MON|OCNL|COT|CIT|LAN|MAR|VAL)\b", (e.primary or "").upper()):
+        cats = [
+            c
+            for c in re.findall(r"(?<![A-Z0-9])([ODMX]\d*)(?![A-Z0-9])", e.primary.upper())
+        ]
+        if cats:
+            return max(cats, key=lambda c: _SEVERITY[c[0]])
+    return ""
+
+
+def _worst_entries(entries: list["GaforEntry"]) -> str:
+    values = [_entry_category(e) for e in entries]
+    values = [v for v in values if v]
+    if not values:
+        return ""
+    return max(values, key=lambda c: _SEVERITY[c[0]])
+
+
+def _base_map(title: str, aria: str, ident: str, marine: bool = False) -> list[str]:
+    w, h, total = geo.WIDTH, geo.HEIGHT, geo.TOTAL_HEIGHT
     parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 600" '
-        'class="map-svg" role="img" aria-label="Cartina zone GAFOR Italia">',
-        f'<title>{html.escape(title)}</title>',
-        '<rect width="420" height="600" fill="#0b1220"/>',
-        # mare
-        '<rect x="0" y="0" width="420" height="600" fill="#0c4a6e" opacity="0.35"/>',
-        # terra di sfondo
-        f'<path d="{ITALY_LAND}" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {total}" '
+        f'class="map-svg" role="img" aria-label="{html.escape(aria)}">',
+        f"<title>{html.escape(title)}</title>",
+        f'<defs><clipPath id="{ident}-clip"><rect width="{w}" height="{h}"/></clipPath></defs>',
+        f'<rect width="{w}" height="{total}" fill="#0b1220"/>',
+        f'<g clip-path="url(#{ident}-clip)">',
+        f'<rect width="{w}" height="{h}" fill="#123047"/>',
+        f'<path d="{geo.GRID}" fill="none" stroke="#94a3b8" stroke-opacity=".13" stroke-width=".8"/>',
+        f'<path d="{geo.NEIGHBORS}" fill="#29313d" stroke="#526071" stroke-width=".8" stroke-linejoin="round"/>',
+        f'<path d="{geo.ITALY}" fill="#64748b" stroke="#cbd5e1" stroke-width="1" stroke-linejoin="round"/>',
     ]
-    for zid, poly in GAFOR_ZONE_POLYS.items():
-        cat = zone_cats.get(zid, zone_cats.get(str(int(zid)), ""))
-        fill, stroke, _ = gafor_cat_color(cat or "?")
-        label = (cat or "—")[:3]
-        parts.append(
-            f'<polygon points="{poly}" fill="{fill}" fill-opacity="0.82" '
-            f'stroke="#f8fafc" stroke-width="1.5" class="zone z{zid}">'
-            f"<title>Zona {zid}: {html.escape(cat or 'N/D')}</title></polygon>"
-        )
-        lx, ly = GAFOR_ZONE_LABELS[zid]
-        parts.append(
-            f'<circle cx="{lx}" cy="{ly}" r="14" fill="#0f172a" stroke="#f8fafc" stroke-width="1.5"/>'
-            f'<text x="{lx}" y="{ly + 1}" text-anchor="middle" dominant-baseline="middle" '
-            f'font-family="system-ui,sans-serif" font-size="12" font-weight="700" fill="#f8fafc">{zid}</text>'
-        )
-        # mini badge categoria sotto
-        parts.append(
-            f'<text x="{lx}" y="{ly + 26}" text-anchor="middle" '
-            f'font-family="system-ui,sans-serif" font-size="10" font-weight="700" fill="{fill}">'
-            f"{html.escape(label)}</text>"
-        )
-    # legenda
-    parts.append('<g transform="translate(12,540)">')
-    parts.append(
-        '<text x="0" y="0" fill="#94a3b8" font-size="11" font-family="system-ui,sans-serif">'
-        "Legenda categorie</text>"
+    return parts
+
+
+def _text(x: float, y: float, value: str, size: float = 11,
+          fill: str = "#f8fafc", halo: str = "#0f172a", weight: int = 700) -> str:
+    return (
+        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" '
+        f'font-family="system-ui,sans-serif" font-size="{size}" font-weight="{weight}" '
+        f'fill="{fill}" stroke="{halo}" stroke-width="2.2" stroke-linejoin="round" '
+        f'paint-order="stroke" pointer-events="none">{html.escape(value)}</text>'
     )
-    x = 0
-    for letter in ("O", "D", "M", "X"):
+
+
+def svg_gafor_map(zone_cats: dict[str, str], title: str = "Zone GAFOR",
+                  bulletin: Optional["GaforBulletin"] = None) -> str:
+    """zone_cats: '1' -> 'O' | 'D2' | 'M5' | 'X' | ''."""
+    from gafor_meteomar import GAFOR_ZONE_NAMES
+
+    parts = _base_map(title, "Cartina zone GAFOR Italia", "gafor")
+    labels: list[str] = []
+    by_zone: dict[str, list[tuple[str, "GaforEntry"]]] = {}
+    if bulletin is not None:
+        for e in bulletin.entries:
+            for z in e.zones:
+                m = re.fullmatch(r"(\d{1,2})([A-Z]*)", z.upper())
+                if m:
+                    item = (m.group(2), e)
+                    bucket = by_zone.setdefault(str(int(m.group(1))), [])
+                    if not any(s == item[0] and old is e for s, old in bucket):
+                        bucket.append(item)
+
+    for zid, zone in geo.GAFOR.items():
+        items = by_zone.get(zid, [])
+        sectors = {s for s, _ in items if s}
+        axis = None
+        if len(sectors) > 1 or (sectors and any(not s for s, _ in items) and len(items) > 1):
+            if sectors <= {"N", "S"}:
+                axis = ("N", "S")
+            elif sectors <= {"E", "W"}:
+                axis = ("W", "E")
+        elif len(sectors) == 1 and not any(not s for s, _ in items):
+            sector = next(iter(sectors))
+            if sector in ("N", "S"):
+                axis = ("N", "S")
+            elif sector in ("E", "W"):
+                axis = ("W", "E")
+
+        # Se tutti i settori hanno la stessa condizione, disegna la zona intera.
+        if axis and len({e.primary for _, e in items}) == 1:
+            covered = set(sectors)
+            if not sectors or any(not s for s, _ in items) or set(axis) <= covered:
+                axis = None
+
+        views = []
+        if axis:
+            for sec in axis:
+                relevant = [e for s, e in items if not s or s == sec]
+                views.append((sec, geo.GAFOR_SECTORS[zid][sec], relevant, _worst_entries(relevant)))
+        else:
+            views.append(("", zone, [e for _, e in items], zone_cats.get(zid, "")))
+
+        for sec, shape_data, relevant, cat in views:
+            fill, _, meaning = gafor_cat_color(cat or "?")
+            details = []
+            for e in relevant:
+                detail = " ".join(v for v in (e.primary, e.rest if e.rest != e.primary else "") if v)
+                if detail not in details:
+                    details.append(detail)
+            tip = f"Zona {zid}{sec} – {GAFOR_ZONE_NAMES[zid]}: " + (" ; ".join(details) if details else (cat or "N/D"))
+            parts.append(
+                f'<path d="{shape_data["path"]}" fill="{fill}" fill-opacity=".82" '
+                f'stroke="#f8fafc" stroke-opacity=".85" stroke-width="1.2" '
+                f'{"stroke-dasharray=\"4 2\" " if sec else ""}'
+                f'stroke-linejoin="round" class="zone z{zid}" data-zone="{zid}" '
+                f'data-sector="{sec}" data-category="{html.escape(cat)}">'
+                f"<title>{html.escape(tip)}</title></path>"
+            )
+        if axis:
+            # Contorno esterno continuo; la divisione interna tra settori resta tratteggiata.
+            parts.append(
+                f'<path d="{zone["path"]}" fill="none" stroke="#f8fafc" '
+                'stroke-opacity=".85" stroke-width="1.2" stroke-linejoin="round" pointer-events="none"/>'
+            )
+
+        lx, ly = zone["label"]
+        lines = []
+        if axis:
+            for sec, _shape, relevant, cat in views:
+                codes = list(dict.fromkeys(
+                    e.primary if _map_category(e.primary) else
+                    ("LOC " + _entry_category(e) if _entry_category(e) else "N/D")
+                    for e in relevant
+                ))
+                code = codes[0] if len(codes) == 1 else (cat or "N/D")
+                lines.append(f"{ {'W': 'O'}.get(sec, sec) }: {code}")
+        else:
+            codes = list(dict.fromkeys(
+                e.primary if _map_category(e.primary) else
+                ("LOC " + _entry_category(e) if _entry_category(e) else "N/D")
+                for _, e in items
+            ))
+            if len(codes) == 1:
+                lines = codes
+            elif len(codes) > 1:
+                lines = [zone_cats.get(zid) or "N/D"]
+            else:
+                lines = [zone_cats.get(zid) or "N/D"]
+
+        radius = 12.5
+        if len(lines) > 1:
+            ly -= 9
+        label = (
+            f'<g class="zone-label" pointer-events="none">'
+            f'<circle cx="{lx}" cy="{ly}" r="{radius}" fill="#0f172a" '
+            f'stroke="#f8fafc" stroke-width="1.5"/>'
+            f'<text x="{lx}" y="{ly + .5}" text-anchor="middle" dominant-baseline="middle" '
+            f'font-family="system-ui,sans-serif" font-size="12.5" '
+            f'font-weight="700" fill="#f8fafc">{html.escape(zid)}</text>'
+        )
+        for j, line in enumerate(lines):
+            label += _text(lx, ly + radius + 12 + j * 12, line, 11 if len(lines)>1 else 12)
+        labels.append(label + "</g>")
+
+    # Le zone GAFOR comprendono anche tratti di mare: disegnare le coste sopra i colori.
+    parts.append(
+        f'<path d="{geo.NEIGHBORS}" fill="none" stroke="#1e293b" stroke-opacity=".65" '
+        'stroke-width=".9" stroke-linejoin="round" pointer-events="none"/>'
+        f'<path d="{geo.ITALY}" fill="#ffffff" fill-opacity=".16" stroke="#0f172a" stroke-width="1.5" '
+        'stroke-linejoin="round" pointer-events="none"/>'
+    )
+    parts.extend(labels)
+    parts.append("</g>")
+    h = geo.HEIGHT
+    parts.append(
+        f'<g transform="translate(14,{h + 20})">'
+        '<text x="0" y="0" fill="#94a3b8" font-size="12" font-family="system-ui,sans-serif">'
+        "Categorie GAFOR</text>"
+    )
+    for i, letter in enumerate(("O", "D", "M", "X")):
         fill, _, name = GAFOR_COLORS[letter]
+        x = i * 119
         parts.append(
-            f'<rect x="{x}" y="8" width="14" height="14" rx="3" fill="{fill}"/>'
-            f'<text x="{x + 18}" y="19" fill="#e2e8f0" font-size="11" '
+            f'<rect x="{x}" y="13" width="16" height="16" rx="4" fill="{fill}"/>'
+            f'<text x="{x + 22}" y="26" fill="#e2e8f0" font-size="12.5" '
             f'font-family="system-ui,sans-serif">{letter} {name}</text>'
         )
-        x += 95
-    parts.append("</g>")
-    parts.append("</svg>")
+    parts.append(
+        '<rect x="0" y="42" width="16" height="16" rx="4" fill="#64748b"/>'
+        '<text x="22" y="55" fill="#cbd5e1" font-size="12" font-family="system-ui,sans-serif">'
+        "N/D: non disponibile</text>"
+        '<text x="200" y="55" fill="#cbd5e1" font-size="12" font-family="system-ui,sans-serif">'
+        "N / S / E / O: settore della zona</text>"
+        "</g></svg>"
+    )
     return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
-# SVG – mari italiani METEOMAR (schematici)
-# viewBox 0 0 480 620
+# SVG – mari italiani METEOMAR
 # ---------------------------------------------------------------------------
-
-# Chiavi = nome area normalizzato come in SeaForecast.area (title case)
-SEA_POLYS: dict[str, tuple[str, tuple[float, float], str]] = {
-    # name_key: (polygon points, label xy, short label)
-    "Mar Ligure": (
-        "130,95 200,90 210,130 160,145 120,130",
-        (160, 115),
-        "Ligure",
-    ),
-    "Mar Di Corsica": (
-        "70,120 120,115 130,180 95,210 55,180",
-        (90, 155),
-        "Corsica",
-    ),
-    "Mar Di Sardegna": (
-        "15,200 70,195 80,280 50,320 10,290",
-        (45, 250),
-        "Sardegna",
-    ),
-    "Canale Di Sardegna": (
-        "50,320 95,310 110,370 80,400 45,380",
-        (75, 350),
-        "Can.Sard.",
-    ),
-    "Tirreno Settentrionale": (
-        "160,145 220,140 230,195 185,210 155,185",
-        (190, 170),
-        "Tirr.N",
-    ),
-    "Tirreno Centrale Ovest": (
-        "100,210 155,200 165,270 120,290 90,250",
-        (125, 245),
-        "Tirr.CO",
-    ),
-    "Tirreno Centrale Est": (
-        "165,200 220,195 230,270 180,290 160,250",
-        (195, 245),
-        "Tirr.CE",
-    ),
-    "Tirreno Meridionale Ovest": (
-        "110,290 165,280 175,360 130,380 100,340",
-        (140, 330),
-        "Tirr.MO",
-    ),
-    "Tirreno Meridionale Est": (
-        "175,290 230,285 240,370 190,385 170,340",
-        (205, 335),
-        "Tirr.ME",
-    ),
-    "Stretto Di Sicilia": (
-        "130,400 200,395 220,445 160,460 120,435",
-        (165, 425),
-        "Str.Sic.",
-    ),
-    "Ionio Meridionale": (
-        "230,400 300,395 320,470 260,490 220,450",
-        (265, 440),
-        "Ionio M",
-    ),
-    "Ionio Settentrionale": (
-        "240,330 300,320 315,390 265,400 235,370",
-        (275, 360),
-        "Ionio N",
-    ),
-    "Adriatico Meridionale": (
-        "300,280 370,275 380,340 330,360 295,330",
-        (340, 310),
-        "Adr.M",
-    ),
-    "Adriatico Centrale": (
-        "280,200 350,195 365,265 310,280 275,245",
-        (320, 235),
-        "Adr.C",
-    ),
-    "Adriatico Settentrionale": (
-        "250,120 330,115 345,185 290,200 245,165",
-        (295, 155),
-        "Adr.N",
-    ),
-}
 
 # Alias per match flessibile sul nome area del parser
 SEA_ALIASES: dict[str, str] = {
@@ -282,7 +299,7 @@ def _norm_sea_name(name: str) -> str:
     if u in SEA_ALIASES:
         return SEA_ALIASES[u]
     # title-case match
-    for k in SEA_POLYS:
+    for k in geo.SEAS:
         if k.upper() == u:
             return k
     return name
@@ -293,44 +310,63 @@ def svg_seas_map(
     title: str = "Mari italiani – METEOMAR",
 ) -> str:
     """area_info: canonical name -> (sea_level, severity, tooltip)."""
-    parts = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 560" '
-        'class="map-svg" role="img" aria-label="Cartina mari italiani METEOMAR">',
-        f'<title>{html.escape(title)}</title>',
-        '<rect width="420" height="560" fill="#0b1220"/>',
-        '<rect width="420" height="560" fill="#0c4a6e" opacity="0.4"/>',
-        f'<path d="{ITALY_LAND}" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>',
-    ]
-    for key, (poly, (lx, ly), short) in SEA_POLYS.items():
-        level, sev, tip = area_info.get(key, (None, 0, key))
-        fill = sea_color(level, sev)
+    parts = _base_map(title, "Cartina mari italiani METEOMAR", "meteomar", marine=True)
+    labels: list[str] = []
+    for key, sea in geo.SEAS.items():
+        lx, ly = sea["label"]
+        if key in area_info:
+            level, sev, tip = area_info[key]
+            fill = sea_color(level, sev)
+        else:
+            level, sev, tip = None, 0, f"{key}: N/D"
+            fill = "#64748b"
         parts.append(
-            f'<polygon points="{poly}" fill="{fill}" fill-opacity="0.8" '
-            f'stroke="#f8fafc" stroke-width="1.2">'
-            f"<title>{html.escape(tip)}</title></polygon>"
+            f'<path d="{sea["path"]}" fill="{fill}" fill-opacity=".86" '
+            f'stroke="#0f2740" stroke-width="1.2" stroke-linejoin="round" '
+            f'class="sea" data-sea="{html.escape(key)}">'
+            f"<title>{html.escape(tip)}</title></path>"
         )
-        parts.append(
-            f'<text x="{lx}" y="{ly}" text-anchor="middle" dominant-baseline="middle" '
-            f'font-family="system-ui,sans-serif" font-size="9" font-weight="700" '
-            f'fill="#0f172a" stroke="#f8fafc" stroke-width="0.35" paint-order="stroke">'
-            f"{html.escape(short)}</text>"
-        )
-    # legenda stato del mare
-    parts.append('<g transform="translate(12,500)">')
+        dark = fill in ("#7f1d1d", "#450a0a")
+        lines = sea["short"].split("|")
+        for i, line in enumerate(lines):
+            y = ly + (i - (len(lines) - 1) / 2) * 13 + 4
+            labels.append(
+                _text(lx, y, line, 11.5, "#ffffff" if dark else "#0f172a",
+                      "#292524" if dark else "#f8fafc")
+            )
     parts.append(
-        '<text x="0" y="0" fill="#94a3b8" font-size="11" font-family="system-ui,sans-serif">'
+        f'<path d="{geo.NEIGHBORS}" fill="#29313d" stroke="#64748b" stroke-width="1" stroke-linejoin="round" pointer-events="none"/>'
+        f'<path d="{geo.ITALY}" fill="#cbd5e1" stroke="#f1f5f9" stroke-width="1.1" stroke-linejoin="round" pointer-events="none"/>'
+    )
+    for name, x, y, dx, dy, anchor in geo.CITIES:
+        parts.append(
+            f'<circle cx="{x}" cy="{y}" r="2" fill="#1e293b" pointer-events="none"/>'
+            f'<text x="{x + dx:.1f}" y="{y + dy:.1f}" text-anchor="{anchor}" '
+            f'font-family="system-ui,sans-serif" font-size="9.5" fill="#1e293b" '
+            f'pointer-events="none">{html.escape(name)}</text>'
+        )
+    parts.extend(labels)
+    parts.append("</g>")
+    parts.append(
+        f'<g transform="translate(14,{geo.HEIGHT + 20})">'
+        '<text x="0" y="0" fill="#94a3b8" font-size="12" font-family="system-ui,sans-serif">'
         "Stato del mare (Douglas)</text>"
     )
-    labels = ["calmo", "q.calmo", "p.mosso", "mosso", "m.mosso", "agitato"]
-    for i, lab in enumerate(labels):
-        x = i * 66
+    legend = list(zip(SEA_PALETTE, [
+        "calmo", "quasi calmo", "poco mosso", "mosso", "molto mosso",
+        "agitato", "molto agitato", "grosso", "molto grosso"
+    ]))
+    legend.append(("#64748b", "N/D"))
+    # Prima riga: 5 elementi; seconda riga: 5 elementi.
+    for i, (fill, name) in enumerate(legend):
+        x = (i % 5) * 96
+        y = 13 + (i // 5) * 29
         parts.append(
-            f'<rect x="{x}" y="8" width="14" height="14" rx="3" fill="{SEA_PALETTE[i]}"/>'
-            f'<text x="{x + 18}" y="19" fill="#e2e8f0" font-size="10" '
-            f'font-family="system-ui,sans-serif">{lab}</text>'
+            f'<rect x="{x}" y="{y}" width="12" height="12" rx="3" fill="{fill}"/>'
+            f'<text x="{x + 16}" y="{y + 10}" fill="#e2e8f0" font-size="10.5" '
+            f'font-family="system-ui,sans-serif">{name}</text>'
         )
-    parts.append("</g>")
-    parts.append("</svg>")
+    parts.append("</g></svg>")
     return "\n".join(parts)
 
 
@@ -422,16 +458,18 @@ main {
 }
 .map-wrap { background: #0b1220; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
 .map-svg { width: 100%; height: auto; display: block; }
+.zone:hover, .sea:hover { fill-opacity: 1; stroke: #fff; stroke-width: 2.4; }
 .legend-inline { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0 0; }
 .badge {
   display: inline-flex; align-items: center; gap: .3rem;
   padding: .15rem .55rem; border-radius: 999px;
   font-size: .8rem; font-weight: 700; color: #0f172a;
 }
-.badge.o { background: #16a34a; color: #fff; }
-.badge.d { background: #eab308; }
-.badge.m { background: #ea580c; color: #fff; }
-.badge.x { background: #dc2626; color: #fff; }
+.badge.o { background: #22c55e; color: #0f172a; }
+.badge.d { background: #facc15; }
+.badge.m { background: #fb923c; color: #0f172a; }
+.badge.x { background: #ef4444; color: #0f172a; }
+.badge.unknown { background: #64748b; color: #fff; }
 .badge.sea { color: #0f172a; }
 .zone-list, .sea-list { list-style: none; margin: 0; padding: 0; }
 .zone-list li, .sea-list li {
@@ -569,22 +607,13 @@ def _page_shell(
 
 def build_gafor_zone_cats(b: "GaforBulletin") -> dict[str, str]:
     """Mappa numero zona (senza settore) → categoria primaria peggiore."""
-    order = {"O": 0, "D": 1, "M": 2, "X": 3}
-    out: dict[str, str] = {}
-    scores: dict[str, int] = {}
+    grouped: dict[str, list["GaforEntry"]] = {}
     for e in b.entries:
-        letter_m = re.match(r"^([ODMX])", (e.primary or "").upper())
-        letter = letter_m.group(1) if letter_m else "?"
-        sc = order.get(letter, -1)
         for z in e.zones:
             m = re.match(r"(\d+)", z)
-            if not m:
-                continue
-            num = str(int(m.group(1)))
-            if sc >= scores.get(num, -1):
-                scores[num] = sc
-                out[num] = e.primary or letter
-    return out
+            if m:
+                grouped.setdefault(str(int(m.group(1))), []).append(e)
+    return {z: _worst_entries(entries) for z, entries in grouped.items()}
 
 
 def render_gafor_html(
@@ -602,7 +631,7 @@ def render_gafor_html(
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     zone_cats = build_gafor_zone_cats(b)
-    svg = svg_gafor_map(zone_cats)
+    svg = svg_gafor_map(zone_cats, bulletin=b)
 
     # lista zone 1-13
     zone_map: dict[str, "GaforEntry"] = {}
@@ -635,10 +664,10 @@ def render_gafor_html(
                 continue
             seen.add(id(e))
             zid, geo = zone_parts(z)
-            letter = (e.primary or "?")[:1].upper()
-            cls = letter.lower() if letter in "ODMX" else "o"
+            letter = (_entry_category(e) or "?")[:1].upper()
+            cls = letter.lower() if letter in "ODMX" else "unknown"
             desc = describe_gafor_cond(e.primary, e.rest)
-            codes = f'<div class="codes">{_esc(e.rest)}</div>' if e.rest else ""
+            codes = f'<div class="codes">{_esc(e.rest)}</div>' if e.rest and e.rest != e.primary else ""
             items.append(
                 f'<li><span class="zid">{_esc(zid)}</span>'
                 f'<div>'
@@ -662,7 +691,7 @@ def render_gafor_html(
       <h2>Sintesi</h2>
       <p style="margin:0">{meta}</p>
       <p>Condizione più severa:
-        <span class="badge" style="background:{wfill};color:#fff">{_esc(worst)} {_esc(wname)}</span>
+        <span class="badge" style="background:{wfill};color:#0f172a">{_esc(worst)} {_esc(wname)}</span>
       </p>
       <div class="legend-inline">
         <span class="badge o">O Favorevole</span>
@@ -677,8 +706,9 @@ def render_gafor_html(
         <h2>Cartina zone GAFOR</h2>
         <div class="map-wrap">{svg}</div>
         <p style="color:var(--muted);font-size:.85rem;margin:.6rem 0 0">
-          Poligoni schematici dalla mappa ufficiale AM (Istr. MET 38/87).
-          Colore = categoria prevalente della zona.
+          Zone ricostruite dalla mappa ufficiale AM (Istr. MET 38/87).
+          Settori distinti quando le condizioni differiscono. Le previsioni
+          composte usano il colore della categoria più severa.
         </p>
       </div>
       <div class="card">
@@ -818,7 +848,7 @@ def render_meteomar_html(
         <h2>Cartina mari italiani</h2>
         <div class="map-wrap">{svg}</div>
         <p style="color:var(--muted);font-size:.85rem;margin:.6rem 0 0">
-          Aree marine METEOMAR (schema). Colore ≈ stato del mare / severità.
+          Aree marine METEOMAR indicative. Colore = stato del mare.
         </p>
       </div>
       <div class="card">

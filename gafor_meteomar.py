@@ -392,8 +392,54 @@ def _expand_zone_token(tok: str) -> list[str]:
 
 def _parse_zones_and_cond(rest: str) -> tuple[list[str], str]:
     """Separa elenco zone dal resto della riga GAFOR."""
-    # Unisci token finché sembrano zone (numeri, range, settori)
+    # Unisci token finché sembrano zone (numeri, range, settori).
+    # Accetta virgole circondate da spazi e settori separati ("7 N, 12 S").
+    rest = rest.strip().upper()
+    wide = re.split(r"\s{2,}", rest, maxsplit=1)
+    use_wide_separator = (
+        len(wide) == 2
+        and bool(re.search(r"\bX$", wide[0]))
+        and bool(re.match(r"[ODMX]\d*(?:/[ODMX]\d*)?(?:\s|=|$)", wide[1]))
+    )
+    rest = re.sub(r"\s*,\s*", ", ", rest)
     parts = rest.split()
+    joined: list[str] = []
+    idx = 0
+    reading_zones = True
+    while idx < len(parts):
+        token = parts[idx]
+        if reading_zones:
+            base = token.rstrip(",")
+            following = parts[idx + 1] if idx + 1 < len(parts) else ""
+            after = parts[idx + 2] if idx + 2 < len(parts) else ""
+            if _ZONE_TOKEN.fullmatch(base):
+                # Bollettino 31/12/2026: "13 X   D3/M5".
+                # Il separatore ampio distingue la lista zone dalla previsione.
+                if (
+                    token == base
+                    and following == "X"
+                    and use_wide_separator
+                    and re.fullmatch(r"[ODMX]\d*(?:/[ODMX]\d*)?=?", after)
+                ):
+                    joined.append(token)
+                    idx += 2
+                    continue
+                sector = re.fullmatch(r"(N|S|E|W|NE|NW|SE|SW|NO|SO)(,)?", following)
+                if token == base and sector:
+                    joined.append(token + following)
+                    idx += 2
+                    continue
+                joined.append(token)
+                idx += 1
+                continue
+            if "," in base and all(_ZONE_TOKEN.fullmatch(x) for x in base.split(",") if x):
+                joined.append(token)
+                idx += 1
+                continue
+            reading_zones = False
+        joined.append(token)
+        idx += 1
+    parts = joined
     zones: list[str] = []
     i = 0
     while i < len(parts):
@@ -451,11 +497,17 @@ def parse_gafor(body: str, source_date: Optional[str] = None, source_name: Optio
                 origin = origin or gm.group(1)
                 validity = gm.group(3)
             continue
-        if re.match(r"^(AAAA|BBBB)\b", ln, re.I):
-            rest = re.sub(r"^(AAAA|BBBB)\s+", "", ln, flags=re.I)
+        prefixed = re.match(r"^(AAAA|BBBB)\b", ln, re.I)
+        # L'AM pubblica alternativamente righe con o senza prefisso AAAA/BBBB.
+        bare = re.match(r"^\d{1,2}(?:[A-Z]{1,2})?(?:\s|,|/)", ln, re.I)
+        if prefixed or bare:
+            rest = re.sub(r"^(AAAA|BBBB)\s+", "", ln, flags=re.I) if prefixed else ln
             zones, cond = _parse_zones_and_cond(rest)
+            if not zones and not prefixed:
+                continue
+            zones = list(dict.fromkeys(zones))
             primary, tail = _primary_category(cond)
-            entries.append(GaforEntry(zones=zones, primary=primary or cond, rest=tail, raw=ln))
+            entries.append(GaforEntry(zones=zones, primary=primary or cond, rest=tail if primary or not cond else cond, raw=ln))
 
     return GaforBulletin(
         header=header,
@@ -878,10 +930,16 @@ def wrap(text: str, indent: int = 0, width: int = 72) -> str:
 
 def worst_gafor_cat(entries: Iterable[GaforEntry]) -> str:
     order = {"O": 0, "D": 1, "M": 2, "X": 3}
-    worst = "O"
+    entries = list(entries)
+    worst = "?"
     for e in entries:
-        for part in re.findall(r"[ODMX]", e.primary.upper()):
-            if order.get(part, 0) > order.get(worst, 0):
+        p = e.primary.upper().strip()
+        if re.fullmatch(r"(?:[ODMX]\d*/?)+", p):
+            parts = re.findall(r"[ODMX]", re.sub(r"\d+", "", p))
+        else:
+            parts = [m[0] for m in re.findall(r"(?<![A-Z0-9])([ODMX]\d*)(?![A-Z0-9])", p)]
+        for part in parts:
+            if worst == "?" or order[part] > order[worst]:
                 worst = part
     return worst
 
@@ -1365,6 +1423,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.html:
         from maps_and_html import write_html_pages
+
+        if gafor_b is not None and not gafor_b.entries:
+            print(
+                "Errore: nessuna zona GAFOR decodificata; generazione HTML interrotta.",
+                file=sys.stderr,
+            )
+            return 1
 
         out = Path(args.html_dir)
         written = write_html_pages(

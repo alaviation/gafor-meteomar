@@ -85,6 +85,11 @@ derivano dalla cartina ufficiale *Istr. MET 38/87* (file `gafor_zone_map.png`):
 | 12 | Tirreno centrale |
 | 13 | Alpi occidentali / Piemonte–Liguria |
 
+Il parser accetta sia le righe con prefisso AAAA/BBBB sia quelle senza prefisso.
+Le cartine SVG usano coste e confini Natural Earth 1:10m (pubblico dominio),
+precalcolati in `map_geometry.py`. Le zone GAFOR sono ricostruite dalla cartina AM;
+le aree METEOMAR sono indicative e seguono le coste reali.
+
 Mappa: [meteoam.it/it/gafor](https://www.meteoam.it/it/gafor) · `gafor_zone_map.png`
 
 ### METEOMAR
